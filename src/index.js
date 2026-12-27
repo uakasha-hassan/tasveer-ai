@@ -24,7 +24,7 @@ imageDataUrl=await fluxEdit(env,'Edit this photo exactly as requested: '+prompt+
 }else if(body.referenceDataUrl){
 imageDataUrl=await fluxEdit(env,'Create a new photorealistic image of the exact same person from the reference photo, following this instruction: '+prompt+'. Keep the face, facial features and identity completely unchanged, do not alter the face. Style: '+style,size[0],size[1]);
 }else{
-const result=await env.AI.run('@cf/black-forest-labs/flux-1-schnell',{prompt:prompt+', '+style,steps:6,width:size[0],height:size[1]});
+const f=new FormData();f.append('prompt',prompt+', '+style);f.append('width',String(size[0]));f.append('height',String(size[1]));const fr=new Response(f);const result=await env.AI.run('@cf/black-forest-labs/flux-2-klein-4b',{multipart:{body:fr.body,contentType:fr.headers.get('content-type')}});
 imageDataUrl=await toDataUrl(result);
 }
 let remaining=LIMIT-u-1;
