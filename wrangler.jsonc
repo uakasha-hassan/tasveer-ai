@@ -1,0 +1,8 @@
+{
+  "name": "tasveer-ai",
+  "main": "src/index.js",
+  "compatibility_date": "2026-01-01",
+  "workers_dev": true,
+  "ai": { "binding": "AI" },
+  "kv_namespaces": [{ "binding": "TASVEER_KV", "id": "97e979d75d814fdc8542d9b250ad491b" }]
+}
