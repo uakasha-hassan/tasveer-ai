@@ -1,0 +1,85 @@
+const LIMIT=10;
+const SIZES={square:[1024,1024],portrait:[768,1024],landscape:[1024,768]};
+const STYLES={realistic:'ultra realistic photograph, natural skin texture, sharp focus, detailed',cinematic:'cinematic film still, dramatic lighting, shallow depth of field, detailed',anime:'beautiful anime illustration, vibrant, clean line art',digital:'premium digital art, painterly, rich detail'};
+function dayKey(){return new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Karachi',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());}
+function resetAt(){const now=new Date();const pkt=new Date(now.getTime()+5*3600e3);const next=Date.UTC(pkt.getUTCFullYear(),pkt.getUTCMonth(),pkt.getUTCDate()+1)-5*3600e3;return new Date(next).toISOString();}
+function uid(req){const c=req.headers.get('cookie')||'';const m=c.match(/tasveer_uid=([a-zA-Z0-9-]+)/);return m?m[1]:crypto.randomUUID();}
+async function used(env,id){if(!env.TASVEER_KV)return 0;const v=await env.TASVEER_KV.get(id+':'+dayKey());return parseInt(v||'0',10)||0;}
+function json(obj,status,id){return new Response(JSON.stringify(obj),{status:status||200,headers:{'content-type':'application/json','set-cookie':'tasveer_uid='+id+'; Path=/; Max-Age=31536000; SameSite=Lax; Secure'}});}
+function b64(bytes){let s='';const a=new Uint8Array(bytes);for(let i=0;i<a.length;i+=8192){s+=String.fromCharCode.apply(null,a.subarray(i,i+8192));}return btoa(s);}
+async function toDataUrl(result){if(result&&result.image)return 'data:image/jpeg;base64,'+result.image;if(result instanceof ArrayBuffer)return 'data:image/jpeg;base64,'+b64(result);if(result&&typeof result.getReader==='function'){return 'data:image/jpeg;base64,'+b64(await new Response(result).arrayBuffer());}throw new Error('AI ne image wapas nahi bheji, dobara try karein');}
+function parseDataUrl(d){const m=/^data:(image\/[a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=]+)$/.exec(d||'');if(!m)throw new Error('Photo sahi format mein nahi hai');const bin=atob(m[2]);const bytes=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);return{type:m[1],bytes};}
+async function fluxEdit(env,prompt,dataUrl,w,h){const img=parseDataUrl(dataUrl);const form=new FormData();form.append('prompt',prompt);form.append('width',String(w));form.append('height',String(h));form.append('input_image_0',new Blob([img.bytes],{type:img.type}),'reference.jpg');const fr=new Response(form);const result=await env.AI.run('@cf/black-forest-labs/flux-2-klein-4b',{multipart:{body:fr.body,contentType:fr.headers.get('content-type')}});return toDataUrl(result);}
+export default{async fetch(req,env){const url=new URL(req.url);const id=uid(req);try{
+if(url.pathname==='/api/limit'){const u=await used(env,id);return json({remaining:Math.max(0,LIMIT-u),limit:LIMIT,resetAt:resetAt()},200,id);}
+if(url.pathname==='/api/generate'||url.pathname==='/api/edit'){
+if(req.method!=='POST')return json({error:'Method not allowed'},405,id);
+const body=await req.json();const prompt=String(body.prompt||'').trim().slice(0,1500);
+if(!prompt)return json({error:'Pehle prompt likhein'},400,id);
+const u=await used(env,id);if(u>=LIMIT)return json({error:'Aap ki aaj ki limit khatam ho gayi hai, kal phir try karein',remaining:0,resetAt:resetAt()},429,id);
+const size=SIZES[body.size]||SIZES.square;const style=STYLES[body.style]||STYLES.realistic;let imageDataUrl;
+if(url.pathname==='/api/edit'){
+if(!body.imageDataUrl)return json({error:'Pehle gallery se photo chunein'},400,id);
+imageDataUrl=await fluxEdit(env,'Edit this photo exactly as requested: '+prompt+'. Keep the same person and the same face unchanged, photorealistic, high quality.',body.imageDataUrl,size[0],size[1]);
+}else if(body.referenceDataUrl){
+imageDataUrl=await fluxEdit(env,'Create a new photorealistic image of the exact same person from the reference photo. Keep the face, facial features and identity completely unchanged, do not alter the face. Scene: '+prompt+'. Style: '+style,size[0],size[1]);
+}else{
+const result=await env.AI.run('@cf/black-forest-labs/flux-1-schnell',{prompt:prompt+', '+style,steps:6,width:size[0],height:size[1]});
+imageDataUrl=await toDataUrl(result);
+}
+let remaining=LIMIT-u-1;
+if(env.TASVEER_KV)await env.TASVEER_KV.put(id+':'+dayKey(),String(u+1),{expirationTtl:172800});
+return json({imageDataUrl,remaining,resetAt:resetAt()},200,id);
+}
+return new Response(HTML,{headers:{'content-type':'text/html;charset=utf-8','set-cookie':'tasveer_uid='+id+'; Path=/; Max-Age=31536000; SameSite=Lax; Secure'}});
+}catch(e){const u=await used(env,id).catch(()=>0);return json({error:'Masla aa gaya: '+String(e&&e.message||e).slice(0,300),remaining:Math.max(0,LIMIT-u),resetAt:resetAt()},500,id);}}};
+const HTML=`<!doctype html><html lang='ur'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1,viewport-fit=cover'><title>TasveerAI — AI Tasveer Banao</title><style>
+*{box-sizing:border-box}body{margin:0;font-family:Inter,system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:radial-gradient(900px 500px at 80% -10%,#6d5a7d55,transparent),radial-gradient(700px 500px at -10% 30%,#c9a22722,transparent),#17141c;color:#f3eef7;min-height:100vh}
+.wrap{max-width:620px;margin:0 auto;padding:22px 18px 110px}header{display:flex;justify-content:space-between;align-items:center;gap:12px}.logo{font-size:30px;font-weight:900;letter-spacing:-.5px}.logo span{color:#e6c65c}.tag{color:#b9a9c9;font-size:13px;margin-top:2px}.limit{background:#2a2233;border:1px solid #c9a22766;color:#f0d98c;padding:9px 12px;border-radius:999px;font-size:12.5px;font-weight:700;white-space:nowrap}
+.card{background:linear-gradient(160deg,#2b2336,#211b2a);border:1px solid #ffffff14;border-radius:24px;padding:20px;margin-top:18px;box-shadow:0 20px 50px #0008}h2{margin:0 0 6px;font-size:22px}.sub{color:#b9a9c9;font-size:14px;line-height:1.5}label{display:block;font-weight:700;margin:18px 0 8px;font-size:14px}textarea{width:100%;min-height:110px;resize:vertical;background:#17141c;border:1px solid #ffffff22;border-radius:16px;color:#fff;padding:14px;font-size:16px;outline:none}textarea:focus{border-color:#c9a227}
+.chips{display:flex;flex-wrap:wrap;gap:9px}.chip{background:#17141c;border:1px solid #ffffff22;color:#e9e1f2;padding:10px 14px;border-radius:999px;cursor:pointer;font-size:14px}.chip.on{background:#c9a227;color:#1c1607;border-color:#c9a227;font-weight:800}
+.upload{border:1.5px dashed #8f7aa8;border-radius:16px;padding:16px;text-align:center;color:#cdbfdd;cursor:pointer;background:#ffffff06}.upload img{max-width:100%;max-height:240px;border-radius:12px;display:block;margin:0 auto 8px}input[type=file]{display:none}
+.btn{width:100%;margin-top:20px;border:0;border-radius:16px;padding:16px;font-size:17px;font-weight:900;cursor:pointer;background:linear-gradient(135deg,#e6c65c,#c9a227);color:#1c1607;box-shadow:0 10px 26px #c9a22744}.btn:disabled{opacity:.55;cursor:wait}.ghost{background:#17141c;color:#f0d98c;border:1px solid #c9a22766;box-shadow:none}
+.result{margin-top:18px;display:none}.result img{width:100%;border-radius:18px;border:1px solid #ffffff22}.spin{display:none;text-align:center;padding:26px;color:#e6c65c;font-weight:700}.spin i{display:block;width:42px;height:42px;margin:0 auto 12px;border:4px solid #ffffff22;border-top-color:#e6c65c;border-radius:50%;animation:s 1s linear infinite}@keyframes s{to{transform:rotate(360deg)}}
+.banner{display:none;background:#3a2430;border:1px solid #e0657a88;color:#ffd7dd;border-radius:16px;padding:14px;margin-top:16px;text-align:center;line-height:1.6}.banner b{font-size:20px;color:#fff}
+.screen{display:none}.screen.on{display:block}.grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:16px}.item{background:#17141c;border:1px solid #ffffff14;border-radius:16px;overflow:hidden}.item img{width:100%;aspect-ratio:1;object-fit:cover;display:block}.item p{font-size:12px;color:#b9a9c9;margin:8px 10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.item a{display:block;margin:0 10px 10px;text-align:center;background:#c9a227;color:#1c1607;font-weight:800;text-decoration:none;padding:9px;border-radius:10px;font-size:13px}.empty{color:#b9a9c9;text-align:center;padding:34px 10px;line-height:1.7}
+nav{position:fixed;left:0;right:0;bottom:0;background:#1e1926f2;backdrop-filter:blur(14px);border-top:1px solid #ffffff18;display:flex;justify-content:center;z-index:9}nav .in{width:min(620px,100%);display:flex}nav button{flex:1;background:none;border:0;color:#b9a9c9;padding:12px 4px 14px;font-size:13px;font-weight:700;cursor:pointer}nav button b{display:block;font-size:21px;margin-bottom:3px}nav button.on{color:#e6c65c}#toast{position:fixed;left:50%;bottom:96px;transform:translateX(-50%);background:#000d;border:1px solid #c9a22788;color:#fff;padding:12px 16px;border-radius:12px;display:none;max-width:90%;text-align:center;z-index:20;font-size:14px}
+</style></head><body><div class='wrap'>
+<header><div><div class='logo'>Tasveer<span>AI</span></div><div class='tag'>Apni soch ko tasveer banao ✨</div></div><div class='limit' id='limitBadge'>Limit: …/10</div></header>
+<div class='banner' id='limitBanner'>Aap ki aaj ki limit khatam ho gayi hai, kal phir try karein<br>Limit dobara milne mein: <b id='countdown'>--:--:--</b></div>
+<section class='screen on' id='scr-generate'><div class='card'><h2>Tasveer Banao 🎨</h2><div class='sub'>Jo banana hai woh likhein — jitni tafseel, utni achi tasveer.</div>
+<label>Aap ka prompt</label><textarea id='prompt' placeholder='Misal: Ek larka Lahore ki purani gali mein chai pee raha hai, shaam ki roshni, realistic photo'></textarea>
+<label>Size chunein</label><div class='chips' id='sizes'><button class='chip on' data-v='square'>⬛ Square</button><button class='chip' data-v='portrait'>📱 Portrait</button><button class='chip' data-v='landscape'>🖥️ Landscape</button></div>
+<label>Style chunein</label><div class='chips' id='styles'><button class='chip on' data-v='realistic'>📸 Realistic</button><button class='chip' data-v='cinematic'>🎬 Cinematic</button><button class='chip' data-v='anime'>🌸 Anime</button><button class='chip' data-v='digital'>🖌️ Digital Art</button></div>
+<label>Reference Image (optional)</label><div class='upload' id='refBox'>📷 Apni photo dein — AI waisi hi tasveer banaye ga, face bilkul wohi rakhe ga, change nahi kare ga</div><input type='file' id='refFile' accept='image/*'>
+<button class='btn' id='genBtn'>✨ Tasveer Banao</button><div class='spin' id='genSpin'><i></i>Tasveer ban rahi hai, thora intezar karein…</div>
+<div class='result' id='genResult'><img id='genImg' alt='Banayi gayi tasveer'><a id='genDl' download='tasveer-ai.jpg'><button class='btn ghost'>⬇️ Download Karo</button></a></div></div></section>
+<section class='screen' id='scr-edit'><div class='card'><h2>Photo Edit Karo 🪄</h2><div class='sub'>Gallery se photo dein aur likhein kya change karna hai.</div>
+<label>Apni photo</label><div class='upload' id='editBox'>🖼️ Gallery se photo chunein</div><input type='file' id='editFile' accept='image/*'>
+<label>Kya change karna hai?</label><textarea id='editPrompt' placeholder='Misal: Background ko samandar ke kinare sunset mein badal do, kapray neelay kar do'></textarea>
+<button class='btn' id='editBtn'>🪄 Photo Edit Karo</button><div class='spin' id='editSpin'><i></i>Photo edit ho rahi hai, thora intezar karein…</div>
+<div class='result' id='editResult'><img id='editImg' alt='Edit ki gayi photo'><a id='editDl' download='tasveer-ai-edit.jpg'><button class='btn ghost'>⬇️ Download Karo</button></a></div></div></section>
+<section class='screen' id='scr-history'><div class='card'><h2>History 🗂️</h2><div class='sub'>Aap ki banayi hui tasveerein yahan save hoti hain.</div><div class='grid' id='histGrid'></div><div class='empty' id='histEmpty'>Abhi koi tasveer nahi bani.<br>Pehle Generate se ek tasveer banao ✨</div></div></section>
+</div>
+<nav><div class='in'><button class='on' data-s='generate'><b>🎨</b>Generate</button><button data-s='edit'><b>🪄</b>Edit Photo</button><button data-s='history'><b>🗂️</b>History</button></div></nav><div id='toast'></div>
+<script>
+var size='square',style='realistic',refData=null,editData=null,resetAt=null;
+function $(i){return document.getElementById(i)}
+function toast(m){var t=$('toast');t.textContent=m;t.style.display='block';setTimeout(function(){t.style.display='none'},4200)}
+function chips(id,fn){var box=$(id);box.addEventListener('click',function(e){if(!e.target.dataset.v)return;Array.prototype.forEach.call(box.children,function(c){c.classList.remove('on')});e.target.classList.add('on');fn(e.target.dataset.v)})}
+chips('sizes',function(v){size=v});chips('styles',function(v){style=v});
+document.querySelector('nav').addEventListener('click',function(e){var b=e.target.closest('button');if(!b)return;document.querySelectorAll('nav button').forEach(function(x){x.classList.remove('on')});b.classList.add('on');document.querySelectorAll('.screen').forEach(function(x){x.classList.remove('on')});$('scr-'+b.dataset.s).classList.add('on');if(b.dataset.s==='history')renderHistory();window.scrollTo(0,0)});
+function setLimit(remaining,reset){if(typeof remaining==='number')$('limitBadge').textContent='Aaj ki bachi hui limit: '+remaining+'/10';if(reset)resetAt=reset;$('limitBanner').style.display=(remaining===0)?'block':'none';tick()}
+function tick(){if(!resetAt)return;var d=new Date(resetAt)-new Date();if(d<0)d=0;var h=Math.floor(d/3600000),m=Math.floor(d%3600000/60000),s=Math.floor(d%60000/1000);$('countdown').textContent=String(h).padStart(2,'0')+':'+String(m).padStart(2,'0')+':'+String(s).padStart(2,'0')}
+setInterval(tick,1000);
+fetch('/api/limit').then(function(r){return r.json()}).then(function(d){setLimit(d.remaining,d.resetAt)}).catch(function(){});
+function readPhoto(file,cb){var img=new Image();var url=URL.createObjectURL(file);img.onload=function(){var scale=Math.min(1,1024/Math.max(img.width,img.height));var c=document.createElement('canvas');c.width=Math.round(img.width*scale);c.height=Math.round(img.height*scale);c.getContext('2d').drawImage(img,0,0,c.width,c.height);URL.revokeObjectURL(url);cb(c.toDataURL('image/jpeg',0.88))};img.onerror=function(){toast('Photo parhi nahi ja saki')};img.src=url}
+function wireUpload(boxId,fileId,set){$(boxId).onclick=function(){$(fileId).click()};$(fileId).onchange=function(e){var f=e.target.files[0];if(!f)return;readPhoto(f,function(d){set(d);$(boxId).innerHTML='<img src="'+d+'">Photo lag gayi hai — badalne ke liye dobara tap karein'})}}
+wireUpload('refBox','refFile',function(d){refData=d});wireUpload('editBox','editFile',function(d){editData=d});
+function saveHistory(src,prompt){var img=new Image();img.onload=function(){var scale=Math.min(1,640/Math.max(img.width,img.height));var c=document.createElement('canvas');c.width=Math.round(img.width*scale);c.height=Math.round(img.height*scale);c.getContext('2d').drawImage(img,0,0,c.width,c.height);var list=[];try{list=JSON.parse(localStorage.getItem('tasveer_history')||'[]')}catch(e){}list.unshift({src:c.toDataURL('image/jpeg',0.8),prompt:prompt,ts:Date.now()});list=list.slice(0,30);while(list.length){try{localStorage.setItem('tasveer_history',JSON.stringify(list));break}catch(e){list.pop()}}};img.src=src}
+function renderHistory(){var list=[];try{list=JSON.parse(localStorage.getItem('tasveer_history')||'[]')}catch(e){}$('histEmpty').style.display=list.length?'none':'block';$('histGrid').innerHTML=list.map(function(it){return '<div class="item"><img src="'+it.src+'"><p>'+String(it.prompt||'').replace(/</g,'&lt;')+'</p><a href="'+it.src+'" download="tasveer-ai.jpg">⬇️ Download</a></div>'}).join('')}
+async function callApi(path,payload,btn,spin){btn.disabled=true;spin.style.display='block';try{var r=await fetch(path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)});var d=await r.json();if(typeof d.remaining==='number')setLimit(d.remaining,d.resetAt);if(!r.ok)throw new Error(d.error||'Masla aa gaya');return d}catch(e){toast(e.message);return null}finally{btn.disabled=false;spin.style.display='none'}}
+$('genBtn').onclick=async function(){var p=$('prompt').value.trim();if(!p)return toast('Pehle prompt likhein');var d=await callApi('/api/generate',{prompt:p,size:size,style:style,referenceDataUrl:refData},$('genBtn'),$('genSpin'));if(!d)return;$('genImg').src=d.imageDataUrl;$('genDl').href=d.imageDataUrl;$('genResult').style.display='block';saveHistory(d.imageDataUrl,p);toast('Tasveer tayyar hai! Bachi hui limit: '+d.remaining+'/10')};
+$('editBtn').onclick=async function(){var p=$('editPrompt').value.trim();if(!editData)return toast('Pehle gallery se photo chunein');if(!p)return toast('Likhein kya change karna hai');var d=await callApi('/api/edit',{prompt:p,imageDataUrl:editData,size:size},$('editBtn'),$('editSpin'));if(!d)return;$('editImg').src=d.imageDataUrl;$('editDl').href=d.imageDataUrl;$('editResult').style.display='block';saveHistory(d.imageDataUrl,p);toast('Photo edit ho gayi! Bachi hui limit: '+d.remaining+'/10')};
+renderHistory();
+</script></body></html>`;
